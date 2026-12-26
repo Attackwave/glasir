@@ -6,6 +6,9 @@
   "homepage": "https://github.com/Attackwave/glasir",
   "repository": "https://github.com/Attackwave/glasir",
   "license": "Apache-2.0",
+  "documentationUrl": "https://github.com/Attackwave/glasir#readme",
+  "supportUrl": "https://github.com/Attackwave/glasir/issues",
+  "privacyPolicyUrl": "https://github.com/Attackwave/glasir/blob/main/PRIVACY.md",
   "keywords": ["code-graph", "mcp", "code-intelligence", "impact-analysis"],
   "mcpServers": {
     "glasir": {

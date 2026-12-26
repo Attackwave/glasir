@@ -1,5 +1,6 @@
 {
   "name": "glasir",
+  "description": "Glasir: a queryable graph of the code in a repository, served over MCP.",
   "owner": { "name": "Attackwave", "url": "https://github.com/Attackwave" },
   "plugins": [
     {
