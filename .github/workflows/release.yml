@@ -321,7 +321,7 @@ jobs:
           test -s "$BUNDLE"
           mkdir -p artifacts/provenance
           jq -c . "$BUNDLE" > "artifacts/provenance/glasir-${GITHUB_REF_NAME#v}.intoto.jsonl"
-      - uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+      - uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           # A tag with a suffix (`v0.1.0-rc.6`) is a release candidate. Unmarked,
           # GitHub listed it as the latest release, which is what "download the
