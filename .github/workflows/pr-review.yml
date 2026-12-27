@@ -14,7 +14,7 @@ jobs:
         with:
           # The base commit has to be in the clone for the diff.
           fetch-depth: 0
-      - uses: Attackwave/glasir@1eaf8507dcbd25a4e05dc8d8ead5b2bc0b53dada # v0.13.3
+      - uses: Attackwave/glasir@7477d1024554010f9fe209f1c8ea8b80a601e5c8 # v0.13.4
         # The binary of the same release as the action, not whatever is latest.
         with:
-          version: v0.13.3
+          version: v0.13.4

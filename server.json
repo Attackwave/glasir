@@ -7,11 +7,11 @@
     "url": "https://github.com/Attackwave/glasir",
     "source": "github"
   },
-  "version": "0.13.3",
+  "version": "0.13.4",
   "packages": [
     {
       "registryType": "oci",
-      "identifier": "ghcr.io/attackwave/glasir:v0.13.3",
+      "identifier": "ghcr.io/attackwave/glasir:v0.13.4",
       "runtimeHint": "docker",
       "transport": { "type": "stdio" },
       "runtimeArguments": [
