@@ -38,8 +38,8 @@ Then add the plugin:
 It reads the files of the repository, within the scope `.gitignore` and
 `.glasirignore` leave, and the repository's git history. It writes the stored
 graph into the repository and adds the names of its generated files to
-`.git/info/exclude`, so no tracked file changes. On Unix it keeps a socket and
-a log under `~/.local/state/glasir/`.
+`.git/info/exclude`, so no tracked file changes. On Unix it keeps the socket,
+log and status file of the running server under `~/.local/state/glasir/`.
 
 It makes no network connections: no telemetry, no model API, no update check.
 Nothing it reads leaves the machine. See the
