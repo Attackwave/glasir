@@ -359,12 +359,13 @@ unless a proxy terminates TLS in front of this process. Pass --tls-cert and \
             let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
             // One bad request must not take the server down with it.
             let result = match &cfg.tls {
-                // The handshake happens on this thread, inside the timeouts and
-                // the connection cap, so a client that opens a socket and never
+                // The handshake happens on this thread, inside the connection
+                // cap and the request deadline, so a client that never
                 // completes it is bounded exactly like a plaintext one.
                 Some(tls) => match rustls::ServerConnection::new(tls.clone()) {
                     Ok(conn) => {
-                        let mut tls_stream = rustls::StreamOwned::new(conn, stream);
+                        let until = std::time::Instant::now() + REQUEST_DEADLINE;
+                        let mut tls_stream = tls_stream(conn, stream, until);
                         let result = handle_connection(&state, &cfg, &mut tls_stream);
                         // A Control Plane client reads the complete backend
                         // response before it may reuse or retire the socket.
@@ -779,6 +780,32 @@ impl<R: Read> Read for Deadline<R> {
         }
         self.inner.read(buf)
     }
+}
+
+impl<W: Write> Write for Deadline<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.inner.write(buf)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+/// TLS over a socket whose reads end at the request deadline. rustls keeps
+/// reading until a handshake or a record is complete, so a deadline above it
+/// is never consulted while a client sends one byte at a time.
+fn tls_stream<S: Read + Write>(
+    conn: rustls::ServerConnection,
+    socket: S,
+    until: std::time::Instant,
+) -> rustls::StreamOwned<rustls::ServerConnection, Deadline<S>> {
+    rustls::StreamOwned::new(
+        conn,
+        Deadline {
+            inner: socket,
+            until,
+        },
+    )
 }
 
 /// One line, at most `MAX_LINE` bytes. A read timeout surfaces as an error,
@@ -1274,6 +1301,40 @@ mod view_tests {
         assert!(ask("evil.example:7878").starts_with("HTTP/1.1 403"));
         assert!(ask(&format!("localhost:{}", addr.port())).contains("<p>map</p>"));
         assert!(ask(&format!("[::1]:{}", addr.port())).contains("<p>map</p>"));
+    }
+
+    /// The first bytes of a TLS record that never completes, one at a time.
+    struct Trickle(usize);
+    impl Read for Trickle {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            buf[0] = *[0x16, 0x03, 0x01, 0x40, 0x00].get(self.0).unwrap_or(&0);
+            self.0 += 1;
+            Ok(1)
+        }
+    }
+    impl Write for Trickle {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// A handshake fed one byte at a time ends at the deadline.
+    #[test]
+    fn a_trickled_handshake_is_dropped() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("bench/tls");
+        let cfg = tls_config(&dir.join("localhost.crt"), &dir.join("localhost.key")).unwrap();
+        let conn = rustls::ServerConnection::new(Arc::new(cfg)).unwrap();
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(200);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut stream = tls_stream(conn, Trickle(0), until);
+            tx.send(stream.read(&mut [0; 16]).is_err())
+        });
+        assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(5)), Ok(true));
     }
 
     struct Stalled;
