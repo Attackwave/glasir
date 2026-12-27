@@ -25,7 +25,15 @@ could reach:
 - **It reads source files and writes beside the tree**: `.glasir-graph` (the
   analysed graph), `.glasir-layout-*` (map coordinates, written by `view`),
   `.glasir-tokens` (SHA-256 hashes of access tokens, mode 0600) and
-  `.glasir-audit.jsonl` (mode 0600). `install` adds them to `.gitignore`.
+  `.glasir-audit.jsonl` (mode 0600; a log that already exists with a wider
+  mode is closed to others before a record is written). `install` adds them
+  to `.gitignore`. A record keeps the first 4 KiB of a call's arguments and,
+  when that cut something, their length as `args_bytes`.
+- **What arrives with a tree is not trusted as state.** A `.gitignore` or
+  `.glasirignore` that is a link, a device or over 1 MiB is not read
+  and its directory is left out of the index (at the root: nothing is
+  indexed). A `.glasir-graph` that is a link, that git tracks, or that names
+  a file outside the tree is discarded and rebuilt.
 - **`install` writes editor configuration and git hooks**: an MCP registration
   for each assistant it detects (`.mcp.json`, `.codex/config.toml`,
   `.gemini/settings.json`, `.qwen/settings.json`, `.agents/mcp_config.json`, `.cursor/mcp.json`,
@@ -117,7 +125,9 @@ target, and all three of its defences are enforced:
   authentication configured refuses to start rather than warning.
 - **`Origin` validation**, comparing the host exactly — a prefix test accepts
   `localhost.evil.com`, which the self-check asserts against.
-- **Bearer tokens.** Per-user tokens take precedence over a shared `--token`:
+- **Bearer tokens.** The shared token can come from `GLASIR_TOKEN` in the
+  environment instead of `--token`, which every local user can read in the
+  process list. Per-user tokens take precedence over a shared `--token`:
   once any user token exists the shared one stops working, so issuing tokens
   cannot leave an anonymous door open beside them. Once in effect, per-user
   auth stays in effect for the life of the process: an emptied, unreadable or

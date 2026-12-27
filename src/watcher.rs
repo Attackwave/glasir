@@ -147,6 +147,21 @@ fn is_build_output(path: &Path, root: &Path) -> bool {
 /// repository does not track.
 pub const IGNORE_FILE: &str = ".glasirignore";
 
+/// Largest ignore file read.
+const MAX_IGNORE: u64 = 1 << 20;
+
+/// The ignore file of `dir` that must not be read, if it has one. A link is
+/// followed wherever it points and a device never ends; either arrives with
+/// a clone.
+fn bad_ignore(dir: &Path) -> Option<PathBuf> {
+    [".gitignore", IGNORE_FILE].iter().find_map(|name| {
+        let file = dir.join(name);
+        let meta = std::fs::symlink_metadata(&file).ok()?;
+        let plain = meta.is_dir() || (meta.is_file() && meta.len() <= MAX_IGNORE);
+        (!plain).then_some(file)
+    })
+}
+
 /// Every file under `root` the indexer may read, sorted.
 ///
 /// The fixed rules of `ignored_under` first, then every `.gitignore` and
@@ -160,14 +175,38 @@ pub fn files(root: &Path, mut on_error: impl FnMut(String)) -> std::io::Result<V
     // An unreadable root is an error, never an empty tree: an empty answer
     // would read as every file deleted.
     std::fs::read_dir(root)?;
+    if let Some(file) = bad_ignore(root) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("{} is not a plain file of at most 1 MiB", file.display()),
+        ));
+    }
     let base = root.to_path_buf();
+    let refused = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = refused.clone();
     let walk = ignore::WalkBuilder::new(root)
         .standard_filters(false)
         .git_ignore(true)
         .require_git(false)
         .add_custom_ignore_filename(IGNORE_FILE)
         .follow_links(false)
-        .filter_entry(move |e| e.depth() == 0 || !ignored_under(e.path(), Some(&base)))
+        .filter_entry(move |e| {
+            if e.depth() == 0 {
+                return true;
+            }
+            if ignored_under(e.path(), Some(&base)) {
+                return false;
+            }
+            let bad = e
+                .file_type()
+                .is_some_and(|t| t.is_dir())
+                .then(|| bad_ignore(e.path()))
+                .flatten();
+            if let (Some(file), Ok(mut list)) = (&bad, seen.lock()) {
+                list.push(file.clone());
+            }
+            bad.is_none()
+        })
         .build();
     let mut out = Vec::new();
     for entry in walk {
@@ -176,6 +215,15 @@ pub fn files(root: &Path, mut on_error: impl FnMut(String)) -> std::io::Result<V
             Ok(_) => {}
             Err(e) => on_error(e.to_string()),
         }
+    }
+    let mut skipped = refused.lock().map(|l| l.clone()).unwrap_or_default();
+    skipped.sort();
+    skipped.dedup();
+    for file in skipped {
+        on_error(format!(
+            "{} is not a plain file of at most 1 MiB, its directory is left out",
+            file.display()
+        ));
     }
     // `read_dir` makes no ordering promise, and ids are assigned in this order.
     out.sort();
@@ -197,7 +245,7 @@ pub fn opted_in(root: &Path, path: &Path) -> bool {
     let mut verdict = false;
     for dir in dirs {
         let file = dir.join(IGNORE_FILE);
-        if !file.is_file() {
+        if !file.is_file() || bad_ignore(&dir).is_some() {
             continue;
         }
         let mut builder = ignore::gitignore::GitignoreBuilder::new(&dir);

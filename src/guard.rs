@@ -38,6 +38,8 @@ pub struct Violation {
 /// Reads the contract. An unparseable line is an error, not a skipped rule:
 /// skipping one means it silently stops being enforced, and the gate then
 /// passes while the code drifts — the one failure this must not have.
+pub const MAX_RULES: usize = 500;
+
 pub fn parse(text: &str) -> Result<Vec<Rule>, String> {
     let mut rules = Vec::new();
     for (n, raw) in text.lines().enumerate() {
@@ -70,6 +72,10 @@ pub fn parse(text: &str) -> Result<Vec<Rule>, String> {
             }
         };
         rules.push(rule);
+        // Each rule is a search over the graph, and a caller supplies them.
+        if rules.len() > MAX_RULES {
+            return Err(format!("more than {MAX_RULES} rules"));
+        }
     }
     Ok(rules)
 }

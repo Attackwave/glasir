@@ -209,7 +209,18 @@ fn write_line(path: &Path, tree: &str, rec: &Record, missed: u64) -> std::io::Re
     // Same reasoning as the token file: the questions people ask about a
     // codebase are not public, and a file that is briefly world-readable is a
     // file that can be read.
-    writeln!(crate::files::append_options(0o600).open(path)?, "{line}")
+    let mut file = crate::files::append_options(0o600).open(path)?;
+    // The mode only applies to a file this call creates. One that was there
+    // before, with the tree or made by somebody else, is closed to others
+    // first, and refused when it is not ours to close.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if file.metadata()?.mode() & 0o077 != 0 {
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        }
+    }
+    writeln!(file, "{line}")
 }
 
 /// What `serve` prints and `status` reports: how many records, and when the

@@ -798,7 +798,15 @@ fn analyse(root: &std::path::Path) -> std::io::Result<Analysed> {
     let path = root.join(".glasir-graph");
     let files = walk(root);
 
-    if let Some((stored, stale)) = snapshot::read_partial(&path, root) {
+    // A snapshot git tracks came with the clone: nothing ties it to the
+    // sources beside it.
+    let stored = if path.exists() && import_scip::committed(root, &path) {
+        eprintln!("glasir: .glasir-graph is tracked by git and not trusted, rebuilding");
+        None
+    } else {
+        snapshot::read_partial(&path, root)
+    };
+    if let Some((stored, stale)) = stored {
         // Files the snapshot never saw — added since it was written.
         let known: std::collections::HashSet<&str> =
             stored.sources.iter().map(|(f, _)| f.as_str()).collect();
@@ -2672,7 +2680,13 @@ fn run_serve(args: &cli::Args) -> std::io::Result<()> {
         eprintln!("--behind-control-plane requires --http <port|addr>.");
         std::process::exit(2);
     }
-    if behind_control_plane && args.value("token").is_some() {
+    // The environment keeps the secret out of the process list, which every
+    // local user can read.
+    let shared_token = args
+        .value("token")
+        .map(str::to_string)
+        .or_else(|| std::env::var("GLASIR_TOKEN").ok().filter(|t| !t.is_empty()));
+    if behind_control_plane && shared_token.is_some() {
         eprintln!(
             "--behind-control-plane uses a revocable token from .glasir-tokens; \\
              do not pass --token. Issue one with `glasir token add control`."
@@ -2759,17 +2773,15 @@ fn run_serve(args: &cli::Args) -> std::io::Result<()> {
             &http::HttpConfig {
                 metrics: Default::default(),
                 addr: http::addr_for(addr),
-                token: args.value("token").map(str::to_string),
+                token: shared_token,
                 tokens: tokens.clone(),
-                // Only where identities exist: without tokens every line would
-                // read "anonymous", which answers no audit question and still
-                // records what a developer asked on their own machine.
-                audit: tokens.configured().then(|| {
-                    Arc::new(audit::Audit::start(
-                        audit::audit_path(root),
-                        tree_name(root),
-                    ))
-                }),
+                // Started always, written to once user tokens exist: one
+                // issued while the server runs takes effect at once, and so
+                // must its record.
+                audit: Some(Arc::new(audit::Audit::start(
+                    audit::audit_path(root),
+                    tree_name(root),
+                ))),
                 public_url: args.value("public-url").map(str::to_string),
                 reindexed: reindexed.clone(),
                 tls,
@@ -2904,17 +2916,17 @@ fn run_review(args: &cli::Args) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Whether a diff changes an ignore file and a source file the graph does
-/// not hold. The scope is read from the reviewed tree, so such a diff may be
-/// hiding its own change from the level.
-fn hides_source(uncovered: &[String]) -> bool {
+/// Whether a diff changes an ignore file and a source file that `left_out`
+/// says is there but outside the scope. The scope is read from the reviewed
+/// tree, so such a diff may be hiding its own change from the level.
+fn hides_source(uncovered: &[String], left_out: impl Fn(&str) -> bool) -> bool {
     let name = |f: &String| f.rsplit('/').next().unwrap_or(f).to_string();
     uncovered
         .iter()
         .any(|f| matches!(name(f).as_str(), ".gitignore" | ".glasirignore"))
         && uncovered
             .iter()
-            .any(|f| parse_ast::Lang::from_path(std::path::Path::new(f)).is_some())
+            .any(|f| parse_ast::Lang::from_path(std::path::Path::new(f)).is_some() && left_out(f))
 }
 
 /// low < medium < high; `None` for anything else.
@@ -2957,12 +2969,26 @@ fn review_report(served: &mcp::Served, rev: &str, depth: u64) -> std::io::Result
     }
     let dc = call("detect_changes", dc_args)?;
     let at = call("affected_tests", at_args)?;
-    Ok(review_markdown(&dc, &at))
+    let scope: Option<std::collections::HashSet<std::path::PathBuf>> = served
+        .root
+        .map(|root| files::walk(root).into_iter().collect());
+    let left_out = |f: &str| match (served.root, &scope) {
+        (Some(root), Some(scope)) => {
+            let path = root.join(f);
+            path.is_file() && !scope.contains(&path)
+        }
+        _ => true,
+    };
+    Ok(review_markdown(&dc, &at, &left_out))
 }
 
 /// Renders the two tools' structured answers. Lists are capped at
 /// `REVIEW_LIST_LIMIT` entries each, since a comment is read, not parsed.
-fn review_markdown(dc: &serde_json::Value, at: &serde_json::Value) -> (String, String) {
+fn review_markdown(
+    dc: &serde_json::Value,
+    at: &serde_json::Value,
+    left_out: &dyn Fn(&str) -> bool,
+) -> (String, String) {
     const REVIEW_LIST_LIMIT: usize = 25;
     let strs = |v: &serde_json::Value| -> Vec<String> {
         v.as_array()
@@ -2991,7 +3017,7 @@ fn review_markdown(dc: &serde_json::Value, at: &serde_json::Value) -> (String, S
     let hops = dc["within"].as_u64().unwrap_or(0);
     let unknown = strs(&dc["files_without_known_symbols"]);
     let untested = strs(&dc["risk"]["untested"]);
-    let hidden = hides_source(&unknown);
+    let hidden = hides_source(&unknown, left_out);
     if hidden {
         level = "high".into();
     }
@@ -3621,6 +3647,8 @@ fn demo_guard() {
     // quietest way for a gate to stop being one is to silently hold no rules.
     assert!(guard::parse("deny gateway must not call driver here\n").is_err());
     assert!(guard::parse("no-cycles guessed\n").is_err());
+    assert!(guard::parse(&"no-cycles\n".repeat(guard::MAX_RULES)).is_ok());
+    assert!(guard::parse(&"no-cycles\n".repeat(guard::MAX_RULES + 1)).is_err());
     // A comment and a blank line are not errors.
     assert_eq!(
         guard::parse("# why this rule exists\n\ndeny a -> b\n")
@@ -3665,6 +3693,22 @@ fn demo_guard() {
 /// is the verb, because `glasir token add anna` is what an operator expects to
 /// type. `--path` is not offered for the same reason — a token file belongs to
 /// the tree you are standing in.
+/// `--days` as given and the expiry it means; none is no expiry. A value
+/// that is not a count of days is an error, not a token that never expires.
+fn token_days(value: Option<&str>) -> std::io::Result<(u64, u64)> {
+    let Some(text) = value else { return Ok((0, 0)) };
+    let expires = text.parse::<u64>().ok().and_then(|days| match days {
+        0 => Some((0, 0)),
+        _ => Some((days, days.checked_mul(86_400)?.checked_add(auth::now())?)),
+    });
+    expires.ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("--days {text}: expected a number of days"),
+        )
+    })
+}
+
 fn run_token(args: &cli::Args) -> std::io::Result<()> {
     let root = canonical(std::path::Path::new("."))?;
     let path = auth::token_path(&root);
@@ -3673,12 +3717,7 @@ fn run_token(args: &cli::Args) -> std::io::Result<()> {
 
     match (verb, name) {
         ("add", Some(name)) => {
-            let days: u64 = args.value("days").and_then(|d| d.parse().ok()).unwrap_or(0);
-            let expires = if days == 0 {
-                0
-            } else {
-                auth::now() + days * 86_400
-            };
+            let (days, expires) = token_days(args.value("days"))?;
             let secret = auth::mint()?;
             auth::append(
                 &path,
@@ -3705,12 +3744,7 @@ fn run_token(args: &cli::Args) -> std::io::Result<()> {
             Ok(())
         }
         ("rotate", Some(name)) => {
-            let days: u64 = args.value("days").and_then(|d| d.parse().ok()).unwrap_or(0);
-            let expires = if days == 0 {
-                0
-            } else {
-                auth::now() + days * 86_400
-            };
+            let (days, expires) = token_days(args.value("days"))?;
             let secret = auth::rotate(&path, name, expires)?;
             println!("{secret}");
             eprintln!(
@@ -3815,7 +3849,9 @@ fn hook_script(hook: &str, exe: &std::path::Path, graph: Option<&std::path::Path
          \n\
          # Detached: git returns now, the graph catches up. A cold analysis is\n\
          # seconds on a large tree and nobody should wait for it during a pull.\n\
-         _log=\"${{TMPDIR:-/tmp}}/glasir-refresh.log\"\n\
+         # Inside the repository: a name in the shared temporary directory\n\
+         # is one another user can take first.\n\
+         _log=\"$GIT_DIR/glasir-refresh.log\"\n\
          ({exe} analyse {tree} >>\"$_log\" 2>&1 || \\\n\
          \techo \"$(date): glasir analyse failed, graph may be stale\" >>\"$_log\") &\n\
          )\n\
@@ -10139,10 +10175,19 @@ fn demo_change_tools() {
         assert!(md.contains(want), "{want} missing from:\n{md}");
     }
     let diff = |files: &[&str]| files.iter().map(|f| f.to_string()).collect::<Vec<_>>();
-    assert!(hides_source(&diff(&["src/.gitignore", "src/core.py"])));
-    assert!(hides_source(&diff(&[".glasirignore", "lib/a.rs"])));
-    assert!(!hides_source(&diff(&[".gitignore", "logo.png"])));
-    assert!(!hides_source(&diff(&["src/core.py"])));
+    assert!(hides_source(
+        &diff(&["src/.gitignore", "src/core.py"]),
+        |_| true
+    ));
+    assert!(hides_source(&diff(&[".glasirignore", "lib/a.rs"]), |_| {
+        true
+    }));
+    assert!(!hides_source(&diff(&[".gitignore", "logo.png"]), |_| true));
+    assert!(!hides_source(&diff(&["src/core.py"]), |_| true));
+    // A new or deleted file beside an ignore edit is no hidden change.
+    assert!(!hides_source(&diff(&[".gitignore", "src/new.rs"]), |_| {
+        false
+    }));
     assert!(risk_rank("high") > risk_rank("medium") && risk_rank("x").is_none());
     assert!(
         v["files_without_known_symbols"]
@@ -11119,6 +11164,17 @@ fn demo_http() {
     assert!(origin_allowed(Some("http://localhost:3000")));
     assert!(origin_allowed(Some("http://127.0.0.1:8899")));
     assert!(!origin_allowed(Some("https://evil.example.com")));
+    // Userinfo or a scheme of the caller's making names another host to
+    // whoever reads the value next.
+    for crafted in [
+        "localhost:1@evil.example",
+        "http://localhost:80@evil.example",
+        "evil.example://localhost",
+        "localhost:1\", x=\"y",
+    ] {
+        assert!(!origin_allowed(Some(crafted)), "{crafted}");
+    }
+    assert!(origin_allowed(Some("http://[::1]:8899")));
     // A host that merely starts with the right text must not pass.
     assert!(
         !origin_allowed(Some("https://localhost.evil.com")),
@@ -12257,6 +12313,17 @@ fn demo_hooks() {
             .expect("git")
     };
     git(&["init", "-q"]);
+    // A snapshot git tracks arrived with a clone: nothing ties it to the
+    // sources beside it, so it is rebuilt rather than loaded.
+    std::fs::write(dir.join("a.rs"), "fn a() {}\n").unwrap();
+    analyse(&dir).unwrap();
+    assert!(analyse(&dir).unwrap().from_snapshot);
+    git(&["add", "-f", ".glasir-graph"]);
+    assert!(!analyse(&dir).unwrap().from_snapshot, "a tracked snapshot");
+    git(&["rm", "-q", "--cached", ".glasir-graph"]);
+    assert!(analyse(&dir).unwrap().from_snapshot);
+    std::fs::remove_file(dir.join(".glasir-graph")).unwrap();
+    std::fs::remove_file(dir.join("a.rs")).unwrap();
     let exe = std::path::Path::new("/usr/local/bin/glasir");
     // A core.hooksPath elsewhere, as a machine-wide hook directory is: its
     // shared script must stay as it was, and is set here so the check does
@@ -12334,6 +12401,12 @@ fn demo_hooks() {
     .unwrap();
     install_hooks(&dir, exe, false);
     let merged = std::fs::read_to_string(dir.join(".git/hooks/post-merge")).unwrap();
+    // The log stays inside the repository, not under a name in /tmp.
+    assert!(
+        merged.contains("_log=\"$GIT_DIR/glasir-refresh.log\""),
+        "{merged}"
+    );
+    assert!(!merged.contains("TMPDIR"), "{merged}");
     assert!(
         merged.contains("npm install"),
         "another tool's hook survives"
@@ -12530,6 +12603,28 @@ fn demo_auth() {
 
     let rotated = auth::rotate(&path, "anna", 0).unwrap();
     let rotated_entries = auth::read(&path);
+    // An expiry that is not a number drops the line; it is not "never".
+    let dated = path.with_file_name("dated-tokens");
+    let hash = "a".repeat(64);
+    std::fs::write(
+        &dated,
+        format!("{hash}\tolga\t2020-01-01\n{hash}\tpia\t-1\n{hash}\tquinn\n"),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&dated, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let kept: Vec<String> = auth::read(&dated).into_iter().map(|e| e.name).collect();
+    assert_eq!(kept, ["quinn"]);
+    std::fs::remove_file(&dated).unwrap();
+    assert_eq!(token_days(None).unwrap(), (0, 0));
+    assert_eq!(token_days(Some("0")).unwrap(), (0, 0));
+    assert_eq!(token_days(Some("30")).unwrap().0, 30);
+    for bad in ["30d", "1.5", "-1", " 7", "213503982334601"] {
+        assert!(token_days(Some(bad)).is_err(), "{bad}");
+    }
     assert_eq!(
         rotated_entries.iter().filter(|e| e.name == "anna").count(),
         1,
@@ -12722,6 +12817,14 @@ fn demo_audit() {
     std::fs::create_dir_all(&dir).unwrap();
     let path = audit::audit_path(&dir);
 
+    // A log that was there before, open to others, is closed before the
+    // first record goes into it.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(&path, "").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o666)).unwrap();
+    }
     let log = audit::Audit::start(path.clone(), "demo-tree".into());
     for i in 0..3 {
         log.record(audit::Record {
@@ -12755,6 +12858,12 @@ fn demo_audit() {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
 
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "{mode:o}");
+    }
     let text = std::fs::read_to_string(&path).unwrap();
     let records: Vec<serde_json::Value> = text
         .lines()
@@ -12970,6 +13079,33 @@ fn demo_snapshot() {
     // strings live in an arena that was never written, so reading one back
     // yields a nameless graph.
     let back = snapshot::read(&path, &dir).expect("unchanged tree must load");
+    // A stored name is joined to the root and read: one that climbs out of
+    // the tree makes the file no snapshot, and so does a link in its place.
+    let good = std::fs::read(&path).unwrap();
+    let mut doc: serde_json::Value = serde_json::from_slice(&good).unwrap();
+    let first = doc["names"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|n| n.as_str().unwrap().contains('#'))
+        .unwrap();
+    for outside in ["../../etc/hostname#x", "/etc/hostname#x"] {
+        doc["names"][first] = outside.into();
+        std::fs::write(&path, serde_json::to_vec(&doc).unwrap()).unwrap();
+        assert!(snapshot::read(&path, &dir).is_none(), "{outside}");
+    }
+    #[cfg(unix)]
+    {
+        let real = dir.join("real-graph");
+        std::fs::write(&real, &good).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(&real, &path).unwrap();
+        assert!(snapshot::read(&path, &dir).is_none(), "a linked snapshot");
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_file(&real).unwrap();
+    }
+    std::fs::write(&path, &good).unwrap();
+    assert!(snapshot::read(&path, &dir).is_some());
     assert_eq!(back.names[0], "a.rs#pay");
     assert_eq!(back.csr.node_count(), 2);
     // Documentation has to survive too. It is not derivable from what else is
@@ -14023,6 +14159,29 @@ fn demo_export() {
 /// an edit, and a compiler index brings it back through tier 1. Each of those
 /// is asserted here, and each fails with its guard removed.
 fn demo_scope() {
+    // An ignore file that is a link is not read, wherever it points: its
+    // directory is left out and said so, and at the root nothing is walked.
+    #[cfg(unix)]
+    {
+        let dir = std::env::temp_dir().join(format!("glasir-scope-link-{}", fixture_id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("a.rs"), "fn a() {}\n").unwrap();
+        std::fs::write(dir.join("sub/b.rs"), "fn b() {}\n").unwrap();
+        std::fs::write(dir.join("rules"), "a.rs\n").unwrap();
+        std::os::unix::fs::symlink(dir.join("rules"), dir.join("sub/.gitignore")).unwrap();
+        let mut said = Vec::new();
+        let seen = watcher::files(&dir, |e| said.push(e)).unwrap();
+        assert!(seen.contains(&dir.join("a.rs")), "{seen:?}");
+        assert!(
+            !seen.iter().any(|p| p.starts_with(dir.join("sub"))),
+            "{seen:?}"
+        );
+        assert_eq!(said.len(), 1, "{said:?}");
+        std::os::unix::fs::symlink(dir.join("rules"), dir.join(".glasirignore")).unwrap();
+        assert!(watcher::files(&dir, |_| {}).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     let dir = std::env::temp_dir().join(format!("glasir-scope-{}", fixture_id()));
     let _ = std::fs::remove_dir_all(&dir);
     for d in ["src", "gen", "docs", "ref/big", "sub"] {

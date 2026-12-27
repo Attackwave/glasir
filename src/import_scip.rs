@@ -205,7 +205,7 @@ const MAX_INDEX: u64 = 256 << 20;
 /// Whether git tracks `path`, or the repository cannot be read safely. An
 /// index arrives committed only from somewhere else, and a clone gives it the
 /// same age as the files it claims to describe.
-fn committed(root: &Path, path: &Path) -> bool {
+pub(crate) fn committed(root: &Path, path: &Path) -> bool {
     let Ok(repos) = crate::repos::repos(root) else {
         return true;
     };

@@ -155,6 +155,13 @@ pub fn read(path: &Path, root: &Path) -> Option<Snapshot> {
     }
 }
 
+/// Whether a stored path stays under the root it is joined to.
+fn inside(file: &str) -> bool {
+    Path::new(file)
+        .components()
+        .all(|c| matches!(c, std::path::Component::Normal(_)))
+}
+
 /// Reads a snapshot together with the files that have moved on since it was
 /// written, rather than discarding it whole.
 ///
@@ -168,6 +175,10 @@ pub fn read(path: &Path, root: &Path) -> Option<Snapshot> {
 /// avoid. `None` is returned only when the file is missing or unreadable as a
 /// snapshot — that is a different failure from a tree that has changed.
 pub fn read_partial(path: &Path, root: &Path) -> Option<(Snapshot, Vec<String>)> {
+    // A link or a device in its place would be followed and read to the end.
+    if !std::fs::symlink_metadata(path).ok()?.is_file() {
+        return None;
+    }
     let bytes = std::fs::read(path).ok()?;
     // A missing file and a stale version are ordinary and silent; a file that
     // is *there* and cannot be read as a snapshot is not. It rebuilds either
@@ -205,6 +216,17 @@ pub fn read_partial(path: &Path, root: &Path) -> Option<(Snapshot, Vec<String>)>
         }
         if let Some(h) = snapshot.hubs.iter().find(|&&h| h as usize >= n) {
             return Err(format!("hub {h} beyond {n} nodes"));
+        }
+        // A name's file part and a source are joined to the root and read.
+        let files = snapshot
+            .names
+            .iter()
+            .filter_map(|name| name.split_once('#').map(|(file, _)| file))
+            .chain(snapshot.sources.iter().map(|(file, _)| file.as_str()));
+        for file in files {
+            if !inside(file) {
+                return Err(format!("{file} leaves the tree"));
+            }
         }
         Ok(())
     });
