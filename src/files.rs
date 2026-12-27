@@ -175,7 +175,10 @@ pub(crate) fn home_from(
 /// path order, which is what decides the ids a fresh build assigns.
 pub(crate) fn walk(root: &std::path::Path) -> Vec<std::path::PathBuf> {
     crate::watcher::files(root, |e| eprintln!("glasir: {e}"))
-        .unwrap_or_default()
+        .unwrap_or_else(|e| {
+            eprintln!("glasir: {e}, nothing is indexed");
+            Vec::new()
+        })
         .into_iter()
         .filter(|p| {
             crate::parse_ast::Lang::from_path(p).is_some()

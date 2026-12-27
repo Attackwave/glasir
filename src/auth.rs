@@ -44,7 +44,12 @@ impl Entry {
         let mut f = line.split('\t');
         let hash = f.next()?.trim().to_string();
         let name = f.next()?.trim().to_string();
-        let expires = f.next().unwrap_or("0").trim().parse().unwrap_or(0);
+        // An expiry that does not parse is a corrupt line, not a token
+        // without one.
+        let expires = match f.next().map(str::trim) {
+            None | Some("") => 0,
+            Some(text) => text.parse().ok()?,
+        };
         // A line missing either half is corrupt, not a token that matches
         // everything — refuse it rather than letting it into the set.
         if hash.len() != 64 || name.is_empty() {

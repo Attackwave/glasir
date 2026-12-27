@@ -605,9 +605,9 @@ that pins actions to a commit writes
 `Attackwave/glasir@<commit of the tag> # v0.13.3` and sets `version` beside it.
 
 With `fail-on`, a pull request that changes a `.gitignore` or `.glasirignore`
-together with a source file the graph does not hold is rated high: the
-indexed scope is read from the reviewed tree, so such a change could hide
-itself from the review.
+together with a source file that is present but outside the indexed scope is
+rated high: the scope is read from the reviewed tree, so such a change could
+hide itself from the review.
 
 ## Feedback and contributing
 

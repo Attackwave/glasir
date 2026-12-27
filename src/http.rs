@@ -415,7 +415,11 @@ fn audit(
     bytes: usize,
 ) -> Option<()> {
     let log = cfg.audit.as_ref()?;
-    if msg["method"].as_str()? != "tools/call" {
+    // Only once user tokens exist, asked per call since they may be issued
+    // while the server runs: without them every line would read the same,
+    // answer no audit question and still record what a developer asked on
+    // their own machine.
+    if !cfg.tokens.configured() || msg["method"].as_str()? != "tools/call" {
         return None;
     }
     log.record(crate::audit::Record {
@@ -497,7 +501,11 @@ pub fn origin_allowed(origin: Option<&str>) -> bool {
     let Some(origin) = origin else {
         return true;
     };
-    let host = origin.split("://").nth(1).unwrap_or(origin);
+    let host = match origin.split_once("://") {
+        Some(("http" | "https", rest)) => rest,
+        Some(_) => return false,
+        None => origin,
+    };
     loopback_host(host.split('/').next().unwrap_or(host))
 }
 
@@ -505,6 +513,14 @@ pub fn origin_allowed(origin: Option<&str>) -> bool {
 /// before comparing: a prefix test alone accepts `localhost.evil.com`, which
 /// is exactly the attack being defended against.
 fn loopback_host(host: &str) -> bool {
+    // Userinfo, quotes or spaces make another host of it for whoever parses
+    // the value after us; none of them belongs in `host[:port]`.
+    if !host
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b':' | b'[' | b']' | b'-'))
+    {
+        return false;
+    }
     let name = match host.strip_prefix('[') {
         Some(rest) => rest.split(']').next().unwrap_or(rest),
         None => host.split(':').next().unwrap_or(host),
