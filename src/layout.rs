@@ -55,17 +55,18 @@ impl Layout {
         // The rectangle is the client's: one wider than the grid walks the
         // occupied cells instead, so the work is bounded by the nodes.
         let span = |a: i32, b: i32| (i64::from(b) - i64::from(a) + 1).max(0);
-        let keys: Vec<(i32, i32)> = if span(cx0, cx1) * span(cy0, cy1) > self.grid.len() as i64 {
-            self.grid
-                .keys()
-                .filter(|(cx, cy)| (cx0..=cx1).contains(cx) && (cy0..=cy1).contains(cy))
-                .copied()
-                .collect()
-        } else {
-            (cx0..=cx1)
-                .flat_map(|cx| (cy0..=cy1).map(move |cy| (cx, cy)))
-                .collect()
-        };
+        let keys: Vec<(i32, i32)> =
+            if span(cx0, cx1).saturating_mul(span(cy0, cy1)) > self.grid.len() as i64 {
+                self.grid
+                    .keys()
+                    .filter(|(cx, cy)| (cx0..=cx1).contains(cx) && (cy0..=cy1).contains(cy))
+                    .copied()
+                    .collect()
+            } else {
+                (cx0..=cx1)
+                    .flat_map(|cx| (cy0..=cy1).map(move |cy| (cx, cy)))
+                    .collect()
+            };
         for key in keys {
             let Some(cell) = self.grid.get(&key) else {
                 continue;
@@ -481,6 +482,8 @@ mod tests {
         let started = std::time::Instant::now();
         assert_eq!(layout.in_view(-1e9, -1e9, 1e9, 1e9), vec![0, 1, 2]);
         assert_eq!(layout.in_view(-1e9, -1e9, 500.0, 500.0), vec![0]);
+        // Both spans saturate at 2^32 cells; their product leaves an i64.
+        assert_eq!(layout.in_view(-1e30, -1e30, 1e30, 1e30), vec![0, 1, 2]);
         assert_eq!(
             layout.in_view(f32::NAN, -1e9, 1e9, 1e9),
             Vec::<NodeId>::new()
