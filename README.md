@@ -589,9 +589,9 @@ jobs:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0          # the base commit has to be in the clone
-      - uses: Attackwave/glasir@v0.13.3
+      - uses: Attackwave/glasir@v0.13.4
         with:
-          version: v0.13.3        # the release to run; "latest" when left out
+          version: v0.13.4        # the release to run; "latest" when left out
           fail-on: high           # optional: block the merge at this risk
 ```
 
@@ -602,7 +602,7 @@ against the published SHA-256 and its build provenance (releases before
 latest release, whatever the action itself is pinned to: the tag or commit
 after `@` selects the action's steps, not the binary they run. A repository
 that pins actions to a commit writes
-`Attackwave/glasir@<commit of the tag> # v0.13.3` and sets `version` beside it.
+`Attackwave/glasir@<commit of the tag> # v0.13.4` and sets `version` beside it.
 
 With `fail-on`, a pull request that changes a `.gitignore` or `.glasirignore`
 together with a source file that is present but outside the indexed scope is
