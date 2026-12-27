@@ -2904,6 +2904,19 @@ fn run_review(args: &cli::Args) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Whether a diff changes an ignore file and a source file the graph does
+/// not hold. The scope is read from the reviewed tree, so such a diff may be
+/// hiding its own change from the level.
+fn hides_source(uncovered: &[String]) -> bool {
+    let name = |f: &String| f.rsplit('/').next().unwrap_or(f).to_string();
+    uncovered
+        .iter()
+        .any(|f| matches!(name(f).as_str(), ".gitignore" | ".glasirignore"))
+        && uncovered
+            .iter()
+            .any(|f| parse_ast::Lang::from_path(std::path::Path::new(f)).is_some())
+}
+
 /// low < medium < high; `None` for anything else.
 fn risk_rank(level: &str) -> Option<u8> {
     match level {
@@ -2970,7 +2983,7 @@ fn review_markdown(dc: &serde_json::Value, at: &serde_json::Value) -> (String, S
             out.push_str(&format!("- … and {} more\n", total - shown));
         }
     };
-    let level = dc["risk"]["level"].as_str().unwrap_or("low").to_string();
+    let mut level = dc["risk"]["level"].as_str().unwrap_or("low").to_string();
     let files = dc["changed_files"].as_u64().unwrap_or(0);
     let symbols = strs(&dc["changed_symbols"]);
     let symbols_total = dc["changed_symbols_total"].as_u64().unwrap_or(0);
@@ -2978,6 +2991,10 @@ fn review_markdown(dc: &serde_json::Value, at: &serde_json::Value) -> (String, S
     let hops = dc["within"].as_u64().unwrap_or(0);
     let unknown = strs(&dc["files_without_known_symbols"]);
     let untested = strs(&dc["risk"]["untested"]);
+    let hidden = hides_source(&unknown);
+    if hidden {
+        level = "high".into();
+    }
 
     let mut out = String::from("<!-- glasir-review -->\n");
     out.push_str(&format!(
@@ -3057,6 +3074,11 @@ fn review_markdown(dc: &serde_json::Value, at: &serde_json::Value) -> (String, S
     }
     if !unknown.is_empty() {
         out.push_str("\n### Files the graph does not cover\n");
+        if hidden {
+            out.push_str(
+                "An ignore file changed with them, so the level is not taken from the rest.\n",
+            );
+        }
         list(&mut out, &unknown, unknown.len());
     }
     (out, level)
@@ -10116,6 +10138,11 @@ fn demo_change_tools() {
     ] {
         assert!(md.contains(want), "{want} missing from:\n{md}");
     }
+    let diff = |files: &[&str]| files.iter().map(|f| f.to_string()).collect::<Vec<_>>();
+    assert!(hides_source(&diff(&["src/.gitignore", "src/core.py"])));
+    assert!(hides_source(&diff(&[".glasirignore", "lib/a.rs"])));
+    assert!(!hides_source(&diff(&[".gitignore", "logo.png"])));
+    assert!(!hides_source(&diff(&["src/core.py"])));
     assert!(risk_rank("high") > risk_rank("medium") && risk_rank("x").is_none());
     assert!(
         v["files_without_known_symbols"]
@@ -12683,6 +12710,13 @@ not	a	valid	hash
 /// fine is not the promise — the promise is that a full or read-only
 /// filesystem costs a record, never a request.
 fn demo_audit() {
+    // A record keeps a bounded part of what the caller sent, cut between
+    // characters, and says how long the whole was.
+    assert_eq!(audit::clipped("{\"q\":1}", 4096), ("{\"q\":1}", None));
+    let long = "\u{e4}".repeat(3000);
+    let (kept, full) = audit::clipped(&long, 4095);
+    assert_eq!((kept.len(), full), (4094, Some(6000)));
+
     let dir = std::env::temp_dir().join(format!("glasir-audit-{}", fixture_id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -12838,15 +12872,20 @@ fn demo_audit() {
     }
 
     // Rotation: one previous generation kept, the live file starts over.
+    // A record keeps 4 KiB of its arguments, so it takes thousands of them,
+    // handed over in batches the bounded queue holds.
     let big = "x".repeat(600_000);
-    for _ in 0..20 {
-        log.record(audit::Record {
-            who: "anna".into(),
-            tool: "query_graph".into(),
-            args: big.clone(),
-            bytes: 1,
-            ok: true,
-        });
+    for _ in 0..6 {
+        for _ in 0..500 {
+            log.record(audit::Record {
+                who: "anna".into(),
+                tool: "query_graph".into(),
+                args: big.clone(),
+                bytes: 1,
+                ok: true,
+            });
+        }
+        assert!(log.flush(std::time::Duration::from_secs(20)));
     }
     let rotated = path.with_extension("jsonl.1");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);

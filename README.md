@@ -591,15 +591,23 @@ jobs:
           fetch-depth: 0          # the base commit has to be in the clone
       - uses: Attackwave/glasir@v0.13.3
         with:
+          version: v0.13.3        # the release to run; "latest" when left out
           fail-on: high           # optional: block the merge at this risk
 ```
 
 The graph is built on the runner from the checked-out tree; no source leaves
-it. The action downloads the release named by its own tag and checks the
-archive against the published SHA-256 and its build provenance (releases
-before 0.11.0 carry none and are refused). A repository that pins actions to
-a commit writes `Attackwave/glasir@<commit of the tag> # v0.13.3`; the action
-then downloads that version's release.
+it. The action downloads the release `version` names and checks the archive
+against the published SHA-256 and its build provenance (releases before
+0.11.0 carry none and are refused). Without `version` it downloads the
+latest release, whatever the action itself is pinned to: the tag or commit
+after `@` selects the action's steps, not the binary they run. A repository
+that pins actions to a commit writes
+`Attackwave/glasir@<commit of the tag> # v0.13.3` and sets `version` beside it.
+
+With `fail-on`, a pull request that changes a `.gitignore` or `.glasirignore`
+together with a source file the graph does not hold is rated high: the
+indexed scope is read from the reviewed tree, so such a change could hide
+itself from the review.
 
 ## Feedback and contributing
 

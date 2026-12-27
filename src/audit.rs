@@ -33,6 +33,23 @@ const MAX_BYTES: u64 = 10 * 1024 * 1024;
 /// disk into unbounded memory, which is the same outage by a different route.
 const QUEUE: usize = 1024;
 
+/// How much of a call's arguments a record keeps. A caller chooses their
+/// size up to the request cap, and megabytes per record rotate everything
+/// earlier out of both generations within a second.
+const MAX_ARGS: usize = 4096;
+
+/// `text` up to `max` bytes, and its full length when that cut something.
+pub fn clipped(text: &str, max: usize) -> (&str, Option<usize>) {
+    if text.len() <= max {
+        return (text, None);
+    }
+    let mut end = max;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    (&text[..end], Some(text.len()))
+}
+
 pub fn audit_path(root: &Path) -> PathBuf {
     root.join(AUDIT_FILE)
 }
@@ -42,7 +59,8 @@ pub struct Record {
     pub who: String,
     pub tool: String,
     /// The question as asked, so "which part of the code" is answerable. Kept
-    /// verbatim rather than summarised — a paraphrase cannot be audited.
+    /// verbatim rather than summarised — a paraphrase cannot be audited — and
+    /// cut at `MAX_ARGS`, with the full length beside it.
     pub args: String,
     /// Bytes of the answer, which is what "result size" means to a caller
     /// paying for tokens.
@@ -165,6 +183,8 @@ fn write_line(path: &Path, tree: &str, rec: &Record, missed: u64) -> std::io::Re
         let _ = std::fs::rename(path, path.with_extension("jsonl.1"));
     }
 
+    let (tool, _) = clipped(&rec.tool, 64);
+    let (args, args_bytes) = clipped(&rec.args, MAX_ARGS);
     let mut line = serde_json::json!({
         "ts": crate::auth::now(),
         // Which tree this was asked about. Implicit while one process serves
@@ -174,11 +194,14 @@ fn write_line(path: &Path, tree: &str, rec: &Record, missed: u64) -> std::io::Re
         // then; adding the field later leaves a gap nothing can fill.
         "tree": tree,
         "who": rec.who,
-        "tool": rec.tool,
-        "args": rec.args,
+        "tool": tool,
+        "args": args,
         "bytes": rec.bytes,
         "ok": rec.ok,
     });
+    if let Some(bytes) = args_bytes {
+        line["args_bytes"] = bytes.into();
+    }
     if missed > 0 {
         line["dropped_before"] = missed.into();
     }
